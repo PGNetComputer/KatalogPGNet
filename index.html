@@ -644,18 +644,20 @@ function pakaiData(d){
 }
 function tulisInfo(){
   $('info').innerHTML=(UPD?'Update '+esc(UPD):'Memuat…')+(JAM?' · '+esc(JAM):'')+
-    (GAGAL&&ADA_DATA?' · <span class="offline">data terakhir, belum tersambung</span>':'');
+    (GAGAL&&ADA_DATA?' · <span class="offline">'+(RUSAK?'data terakhir (katalog sedang diperbarui)':'data terakhir, belum tersambung')+'</span>':'');
 }
 function ambilData(){
   if(SEDANG)return; SEDANG=true;
   if(!/^https:\/\/script\.google\.com\//.test(APPS_SCRIPT_URL)){SEDANG=false;gagal('Link Apps Script belum diisi di config.js');return;}
-  var ctrl=window.AbortController?new AbortController():null, batas=setTimeout(function(){if(ctrl)ctrl.abort();},20000);
+  var ctrl=window.AbortController?new AbortController():null, batas=setTimeout(function(){if(ctrl)ctrl.abort();},40000);
   fetch(APPS_SCRIPT_URL+'?format=json&t='+Date.now(),{signal:ctrl?ctrl.signal:undefined,cache:'no-store'})
     .then(function(r){if(!r.ok)throw new Error('Server '+r.status);return r.json();})
     .then(function(d){
       clearTimeout(batas); SEDANG=false;
       if(!d||!d.kat)throw new Error('Data tidak dikenali');
-      GAGAL=false; d.diambil=DIAMBIL=Date.now(); lsTulis(LS_DATA,d); pakaiData(d);
+      var lama=lsBaca(LS_DATA), alasan=d.sehat===true?(dataLayak(d)?'':'data kosong'):dataSehat(d,lama);   // server sudah memeriksa → percaya
+      if(alasan){ GAGAL=true; RUSAK=alasan; tulisInfo(); if(!ADA_DATA)gagal('Data katalog sedang diperbarui, coba lagi sebentar'); return; }   // simpanan lama tidak ditimpa
+      GAGAL=false; RUSAK=''; d.diambil=DIAMBIL=Date.now(); lsTulis(LS_DATA,d); pakaiData(d);
     })
     .catch(function(e){ clearTimeout(batas); SEDANG=false; gagal(e&&e.name==='AbortError'?'Koneksi terlalu lama':(e&&e.message)); });
 }
@@ -666,6 +668,20 @@ function gagal(pesan){
     '<br><button class="btnHijau" style="margin-top:14px;padding:10px 18px" onclick="this.disabled=true;ambilData()">Coba lagi</button>'+
     (pesan?'<div class="kecil">'+esc(pesan)+'</div>':'')+'</div>';
 }
+/* Pengaman: data baru yang kosong / satu tab tiba-tiba hilang / unit anjlok > 50% TIDAK menimpa data lama */
+var RUSAK='';
+function unitData(d){var u=0;(d&&d.kat||[]).forEach(function(k){(k.g||[]).forEach(function(g){(g[1]||[]).forEach(function(x){u+=(+x[1]||0);});});});return u;}
+function tabData(d){var t={};(d&&d.kat||[]).forEach(function(k){t[k.t]=1;});return t;}
+function dataLayak(d){return !!(d&&d.kat&&d.kat.length&&unitData(d)>0);}
+function dataSehat(d,lama){
+  if(!dataLayak(d))return 'data kosong';
+  if(!dataLayak(lama))return '';
+  var tl=tabData(lama),tb=tabData(d),k;
+  for(k in tl){if(!tb[k])return 'tab '+(TAB[k]||k)+' kosong';}
+  if(unitData(d)<unitData(lama)*0.5)return 'jumlah barang anjlok';
+  return '';
+}
+function paksaMuat(){DIAMBIL=0;RUSAK='';var d=lsBaca(LS_DATA);if(d){d.diambil=0;lsTulis(LS_DATA,d);}ambilData();toast('Memuat ulang katalog…');}
 var DIAMBIL=0;   // kapan terakhir berhasil ambil (dipakai juga kalau penyimpanan browser diblokir)
 function perluSegar(){var d=lsBaca(LS_DATA),w=Math.max(DIAMBIL,(d&&d.diambil)||0);return Date.now()-w>UMUR_DATA;}
 
@@ -742,7 +758,7 @@ function tombolTambah(x,id){
 function gambar(){
   if(!ADA_DATA)return;
   gambarTab();
-  var C=q?siapkanCari(q):null,kata=C?C.sorot:[],h='',n=0;DAFTAR=[];
+  var C=q?siapkanCari(q):null,kata=C?C.sorot:[],h='',n=0,nBlok=0;DAFTAR=[];
   var subN=subAda(aktif)[subAktif[aktif]];
   (FOKUS?[]:q?KAT:KAT.filter(function(k){return k.t===aktif&&k.s===subN;})).forEach(function(k){
     var blok='';
@@ -760,6 +776,7 @@ function gambar(){
         blok+='</div>';}
     });
     var jenis=k.g.reduce(function(s,g){return s+g.it.length;},0);
+    if(blok)nBlok++;
     if(blok)h+='<section id="sek-'+slug(k.k)+'"><div class="kat"><span class="kj">'+esc(k.k)+'</span><span class="kanan">'+(q||FOKUS?'':'<span class="kn">'+jenis+' jenis</span>')+
       '<button class="ibagi kbagi'+(PILIH.k[KAT.indexOf(k)]?' dipilih':'')+'" data-ki="'+KAT.indexOf(k)+'" title="Pilih seluruh kategori untuk dibagikan">'+IKON_BAGI+'</button></span></div>'+blok+'</section>';
   });
@@ -773,6 +790,8 @@ function gambar(){
       (rF?'<section class="fokusList"><div class="gisi">'+rF+'</div></section>':'<div class="kosong">Belum ada stok masuk.</div>');
   }
   else if(!q&&JT.b)h='<button class="bannerBaru" id="bannerBaru"><span>Sejak terakhir dibuka: <b>'+JT.b+' stok masuk</b></span><span class="lh">Lihat ›</span></button>'+h;
+  if(!q&&!FOKUS&&!nBlok)h+='<div class="kosong"><b>Belum ada barang di bagian ini</b>'+(GAGAL?'Katalog sedang diperbarui.':'Coba pilih bagian lain, atau muat ulang.')+
+    '<br><button class="btnHijau" style="margin-top:14px;padding:10px 18px" onclick="paksaMuat()">Muat ulang</button></div>';
   h='<div class="infoMini"><span>Update '+esc(UPD)+(JAM?' · '+esc(JAM):'')+'</span>'+(isAdmin()&&!q&&!FOKUS?'<button class="ajakBtn" id="ajakBtn">📲 Ajak pasang</button>':'')+'</div>'+h;
   if(q&&n)h='<div class="jumlah">'+n+' barang cocok dengan "'+esc(q)+'"</div>'+(C.ganti.length?'<div class="catatanCari">Menampilkan hasil untuk <b>'+esc(C.ganti.join(', '))+'</b></div>':'')+h+
             '<div class="tanyaBawah">Belum ada yang pas?<br>'+tanyaCari(q)+'</div>';
@@ -1199,6 +1218,7 @@ document.addEventListener('click',function(){if(MENU_TAB){MENU_TAB=false;gambarT
 /* ===================== MULAI ===================== */
 (function(){
   var simpan=lsBaca(LS_DATA);
+  if(simpan&&!dataLayak(simpan)){simpan=null;try{localStorage.removeItem(LS_DATA);}catch(e){}}   // simpanan rusak/kosong dibuang
   if(simpan&&simpan.kat)pakaiData(simpan);            // tampil seketika dari simpanan browser
   else{ $('isi').innerHTML='<div class="kosong"><div class="putar"></div>Memuat katalog…</div>'; tulisInfo(); gambarBawah(); }
   if(perluSegar())ambilData();                         // ambil data baru kalau simpanan > 5 menit
